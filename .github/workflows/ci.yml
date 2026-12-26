@@ -34,14 +34,14 @@ jobs:
             os: macos-latest
           - label: linux-i686-ansi32
             os: ubuntu-24.04
-            packages: gcc-i686-linux-gnu qemu-user
+            packages: gcc-i686-linux-gnu libc6-dev-i386-cross qemu-user
             rust_target: i686-unknown-linux-gnu
             cc: i686-linux-gnu-gcc
             runner: qemu-i386 -L /usr/i686-linux-gnu
           # big-endian
           - label: linux-s390x-uint128
             os: ubuntu-24.04
-            packages: gcc-s390x-linux-gnu qemu-user
+            packages: gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
             rust_target: s390x-unknown-linux-gnu
             cc: s390x-linux-gnu-gcc
             runner: qemu-s390x -L /usr/s390x-linux-gnu
