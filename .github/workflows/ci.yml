@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # The upstream short tests (runshort.sh, runshort_alloc.sh) against the root
+  # crate, with the settings of c2rust/test-all.sh.
+  short-tests:
+    name: ${{ matrix.label }}${{ matrix.features && format(' ({0})', matrix.features) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [linux-x86_64-uint128, linux-aarch64-uint128, macos-aarch64-uint128, linux-i686-ansi32, linux-s390x-uint128]
+        features: ["", test-hooks]
+        include:
+          - label: linux-x86_64-uint128
+            os: ubuntu-24.04
+          - label: linux-aarch64-uint128
+            os: ubuntu-24.04-arm
+          - label: macos-aarch64-uint128
+            os: macos-latest
+          - label: linux-i686-ansi32
+            os: ubuntu-24.04
+            packages: gcc-i686-linux-gnu qemu-user
+            rust_target: i686-unknown-linux-gnu
+            cc: i686-linux-gnu-gcc
+            runner: qemu-i386 -L /usr/i686-linux-gnu
+          # big-endian
+          - label: linux-s390x-uint128
+            os: ubuntu-24.04
+            packages: gcc-s390x-linux-gnu qemu-user
+            rust_target: s390x-unknown-linux-gnu
+            cc: s390x-linux-gnu-gcc
+            runner: qemu-s390x -L /usr/s390x-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # gettests.sh downloads the official tests over plain http when they are
+      # not there. CPython has all files that official.decTest lists; take them
+      # from a pinned commit.
+      - name: Check out the official tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: python/cpython
+          ref: 3c3c05ec04b647b404a16fc93ec6ab8bd2e1e2d3 # v3.15.3
+          path: cpython
+          sparse-checkout: Lib/test/decimaltestdata
+          persist-credentials: false
+      - name: Install the official tests
+        run: |
+          mkdir -p tests/testdata
+          cp cpython/Lib/test/decimaltestdata/*.decTest tests/testdata/
+          cd tests/testdata
+          # official.decTest names these two in lower case
+          for f in randomBound32 remainderNear; do
+            lower=$(echo "$f" | tr '[:upper:]' '[:lower:]')
+            [ -e "$lower.decTest" ] || cp "$f.decTest" "$lower.decTest"
+          done
+      - name: Install the cross compiler and QEMU
+        if: matrix.packages
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          sudo apt-get update
+          # shellcheck disable=SC2086
+          sudo apt-get install -y --no-install-recommends $PACKAGES
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.rust_target }}
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal ${TARGET:+--target "$TARGET"}
+      - name: Run the short tests
+        env:
+          CRATE: root
+          LABEL: ${{ matrix.label }}
+          FEATURES: ${{ matrix.features }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          CC: ${{ matrix.cc || 'cc' }}
+          RUNNER: ${{ matrix.runner }}
+        run: c2rust/test-short.sh "$LABEL"
+
+  # The crate as Rust users build it: an rlib without the C symbols.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check targets that the short tests above do not cover
+        run: |
+          targets="x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-pc-windows-gnu i686-pc-windows-msvc wasm32-wasip1"
+          rustup toolchain install 1.99.0 --profile minimal
+          for target in $targets; do
+            rustup target add --toolchain 1.99.0 "$target"
+            cargo check --locked --target "$target"
+            cargo check --locked --target "$target" --features capi
+          done
